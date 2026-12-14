@@ -448,6 +448,12 @@ let stateDeck = () => HOST_DECK
 
 /** Deck list served by the `/api/decks` stub (tests override it for the empty state). */
 let deckList = () => [{ id: 'deck_test', title: '画布渲染测试', slides: 1, sessionId: 'sess-1' }]
+/** Optional `/api/decks` failure used to exercise the empty-state retry. */
+let deckListFailure = null
+/** Artificial latency of `GET /api/decks` (exercises the stale-response guard). */
+let deckListDelayMs = 0
+/** Optional `/api/state` failure used to exercise a selected-deck retry. */
+let stateFailure = null
 
 /** Template catalogue served by the `/api/template` stub; null → 404 (not decomposed). */
 let templateDoc = () => null
@@ -469,7 +475,13 @@ globalThis.fetch = async (url, init) => {
   const href = String(url)
   fetches.push({ url: href, init })
   const json = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
-  if (href.includes('/api/decks')) return json({ ok: true, decks: deckList() })
+  if (href.includes('/api/decks')) {
+    if (deckListDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, deckListDelayMs))
+    if (deckListFailure) {
+      return { ok: false, status: 403, text: async () => JSON.stringify({ ok: false, code: deckListFailure }) }
+    }
+    return json({ ok: true, decks: deckList() })
+  }
   if (href.includes('/api/session?')) return json({ ok: true, task: sessionTask() })
   if (href.includes('/api/template')) {
     const doc = templateDoc()
@@ -478,6 +490,9 @@ globalThis.fetch = async (url, init) => {
       : { ok: false, status: 404, text: async () => JSON.stringify({ ok: false, code: 'template-missing' }) }
   }
   if (href.includes('/api/state')) {
+    if (stateFailure) {
+      return { ok: false, status: 403, text: async () => JSON.stringify({ ok: false, code: stateFailure }) }
+    }
     if (stateDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, stateDelayMs))
     return json({ ok: true, deck: stateDeck(), template: null })
   }
@@ -827,6 +842,133 @@ test('before the agent opens a deck the editor area is already on screen', async
   } finally {
     deckList = () => [{ id: 'deck_test', title: '画布渲染测试', slides: 1, sessionId: 'sess-1' }]
     stateDeck = () => HOST_DECK
+  }
+})
+
+test('a successful empty-state refresh clears a previous forbidden error', async () => {
+  deckList = () => []
+  deckListFailure = 'forbidden'
+  try {
+    await mountCanvas()
+    assert.ok(treeText(canvasTree).includes('state.error'), 'the failed list request must be visible')
+    assert.ok(treeText(canvasTree).includes('forbidden'), 'the host error code must reach the empty state')
+    assert.equal(findAll(canvasTree, (n) => n.props && n.props['data-ps-root'])[0].props['data-ps-root'], 'error',
+      'a real empty-state failure must not present itself as a healthy waiting shell')
+    assert.ok(findAll(canvasTree, (n) => n.props && n.props.role === 'alert').length > 0,
+      'the failure must be announced to assistive technology')
+
+    deckListFailure = null
+    const refresh = button(canvasTree, 'empty-refresh')
+    assert.ok(refresh, 'the empty state must offer a refresh action')
+    refresh.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    canvasTree = await rerender()
+
+    assert.ok(!treeText(canvasTree).includes('state.error'), 'a healthy retry must clear the old error')
+    assert.ok(!treeText(canvasTree).includes('forbidden'), 'the stale forbidden text must disappear')
+    assert.equal(findAll(canvasTree, (n) => n.props && n.props['data-ps-root'])[0].props['data-ps-root'], 'waiting')
+  } finally {
+    deckListFailure = null
+    deckList = () => [{ id: 'deck_test', title: '画布渲染测试', slides: 1, sessionId: 'sess-1' }]
+  }
+})
+
+test('an older decks failure cannot overwrite a newer successful refresh', async () => {
+  deckList = () => []
+  deckListDelayMs = 60
+  deckListFailure = 'forbidden'
+  try {
+    await mountCanvas()
+    deckListDelayMs = 0
+    deckListFailure = null
+    const refresh = button(canvasTree, 'empty-refresh')
+    assert.ok(refresh)
+    refresh.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    canvasTree = await rerender()
+    assert.ok(!treeText(canvasTree).includes('state.error'), 'the newer healthy response must win')
+
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    canvasTree = await rerender()
+    assert.ok(!treeText(canvasTree).includes('forbidden'), 'the stale 403 must be ignored')
+  } finally {
+    deckListDelayMs = 0
+    deckListFailure = null
+    deckList = () => [{ id: 'deck_test', title: '画布渲染测试', slides: 1, sessionId: 'sess-1' }]
+  }
+})
+
+test('an older decks success cannot clear a newer failure', async () => {
+  deckList = () => []
+  deckListDelayMs = 60
+  try {
+    await mountCanvas()
+    deckListDelayMs = 0
+    deckListFailure = 'forbidden'
+    const refresh = button(canvasTree, 'empty-refresh')
+    assert.ok(refresh)
+    refresh.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    canvasTree = await rerender()
+    assert.ok(treeText(canvasTree).includes('forbidden'), 'the newer failure must be visible')
+
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    canvasTree = await rerender()
+    assert.ok(treeText(canvasTree).includes('forbidden'), 'the stale 200 must not clear the newer error')
+  } finally {
+    deckListDelayMs = 0
+    deckListFailure = null
+    deckList = () => [{ id: 'deck_test', title: '画布渲染测试', slides: 1, sessionId: 'sess-1' }]
+  }
+})
+
+test('an in-flight decks response cannot undo a newer tab navigation', async () => {
+  deckList = () => [{ id: 'deck_first', title: '旧列表首项', slides: 1, sessionId: 'sess-1' }]
+  deckListDelayMs = 60
+  stateDeck = () => ({ ...HOST_DECK, id: 'deck_second', title: '导航后的画布' })
+  try {
+    await mountCanvas()
+    tabParams = { deckId: 'deck_second' }
+    canvasTree = await rerender()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    canvasTree = await rerender()
+
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    canvasTree = await rerender()
+    assert.ok(eventSource && eventSource.url.includes('/api/events?deck=deck_second'),
+      'the newer navigation must keep the selected deck')
+    assert.ok(treeText(canvasTree).includes('导航后的画布'), 'the navigated deck must stay on screen')
+    assert.ok(!fetches.some((f) => f.url.includes('/api/state?deck=deck_first')),
+      'the stale list response must not select the old first deck')
+  } finally {
+    tabParams = {}
+    deckListDelayMs = 0
+    deckList = () => [{ id: 'deck_test', title: '画布渲染测试', slides: 1, sessionId: 'sess-1' }]
+    stateDeck = () => HOST_DECK
+  }
+})
+
+test('refreshing a selected deck retries state instead of only clearing the error', async () => {
+  stateFailure = 'forbidden'
+  try {
+    await mountCanvas()
+    assert.ok(treeText(canvasTree).includes('state.error'), 'the failed state request must be visible')
+    assert.ok(!treeText(canvasTree).includes('画布渲染测试'), 'the deck must not render before state succeeds')
+
+    stateFailure = null
+    const before = fetches.filter((f) => f.url.includes('/api/state?deck=deck_test')).length
+    const refresh = button(canvasTree, 'empty-refresh')
+    assert.ok(refresh, 'the selected-deck empty state must offer a refresh action')
+    refresh.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    canvasTree = await rerender()
+
+    assert.ok(fetches.filter((f) => f.url.includes('/api/state?deck=deck_test')).length > before,
+      'refresh must retry the selected deck state')
+    assert.ok(treeText(canvasTree).includes('画布渲染测试'), 'the retried deck must actually appear')
+    assert.ok(!treeText(canvasTree).includes('state.error'), 'a healthy state retry must clear the old error')
+  } finally {
+    stateFailure = null
   }
 })
 
@@ -2041,6 +2183,88 @@ test('the canvas chart mirrors the design sheet: bare bars, gradient, value labe
     assert.ok(surfaceInk.length > 0, 'on a dark slide the chart ink must follow the theme surface colour')
   } finally {
     stateDeck = () => HOST_DECK
+  }
+})
+
+test('the export panel posts the format, range and width it shows', async () => {
+  await mountCanvas()
+  const menu = button(canvasTree, 'export-menu')
+  assert.ok(menu, 'export menu button missing')
+  menu.props.onClick()
+  canvasTree = await rerender()
+  const panel = findAll(canvasTree, (node) => node.props && node.props['data-ps-export'])[0]
+  assert.ok(panel, 'export panel missing after opening the menu')
+  const format = findAll(panel, (node) => node.props && node.props['data-ps-export-format'])[0]
+  assert.ok(format, 'format select missing')
+  assert.equal(format.props.value, 'pdf', 'PDF is the default snapshot format')
+  assert.ok(findAll(panel, (node) => node.props && node.props['data-ps-export-range'])[0], 'range select must show for PDF')
+  assert.equal(findAll(panel, (node) => node.props && node.props['data-ps-export-width'])[0], undefined, 'width only applies to PNG')
+
+  format.props.onChange({ target: { value: 'png' } })
+  canvasTree = await rerender()
+  const pngPanel = findAll(canvasTree, (node) => node.props && node.props['data-ps-export'])[0]
+  const width = findAll(pngPanel, (node) => node.props && node.props['data-ps-export-width'])[0]
+  assert.ok(width, 'PNG must expose a width picker')
+  assert.equal(width.props.value, '1920', 'default raster width is 1920px')
+  const range = findAll(pngPanel, (node) => node.props && node.props['data-ps-export-range'])[0]
+  range.props.onChange({ target: { value: 'current' } })
+  canvasTree = await rerender()
+
+  uiWorkspace = { pickDirectory: async () => 'D:/导出稿' }
+  try {
+    const before = fetches.length
+    const run = button(canvasTree, 'export-run')
+    assert.ok(run, 'export run button missing')
+    run.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const call = fetches.slice(before).find((f) => f.url.includes('/api/export'))
+    assert.ok(call, 'running the export must POST /api/export')
+    const body = JSON.parse(call.init.body)
+    assert.equal(body.format, 'png')
+    assert.equal(body.width, 1920)
+    assert.equal(body.range, 1, 'the current-page choice travels as a 1-based page number')
+    assert.equal(body.dir, 'D:/导出稿', 'the picked folder travels with the request')
+  } finally {
+    uiWorkspace = null
+  }
+})
+
+test('the notes button asks the model for speaker notes and says when it cannot', async () => {
+  await mountCanvas()
+  const drafts = []
+  canvasProps.inputActions = {
+    setDraft: (text) => drafts.push(text),
+    persistDraft: () => {},
+    submit: () => drafts.push('<submit>'),
+  }
+  const originalQuery = document.querySelector
+  document.querySelector = (selector) => (selector === '[data-composer-input]' ? {} : null)
+  try {
+    canvasTree = await rerender()
+    const notes = button(canvasTree, 'notes')
+    assert.ok(notes, 'notes button missing')
+    notes.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.ok(drafts.length >= 2, 'the request must reach the composer and be submitted')
+    assert.match(drafts[0], /pptx_studio_notes/, 'the instruction must name the tool that writes the notes')
+    assert.match(drafts[0], /60–180 字/, 'the length rule must travel with the request')
+    assert.equal(drafts[1], '<submit>')
+  } finally {
+    document.querySelector = originalQuery
+  }
+
+  // Without a composer the canvas must not pretend anything happened.
+  document.querySelector = () => null
+  try {
+    canvasTree = await rerender()
+    const before = drafts.length
+    button(canvasTree, 'notes').props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(drafts.length, before, 'no composer means no draft')
+    canvasTree = await rerender()
+    assert.ok(treeText(canvasTree).includes('notes.noChannel'), 'the canvas must say the channel is missing')
+  } finally {
+    document.querySelector = originalQuery
   }
 })
 

@@ -57,7 +57,7 @@ import {
   templateSummary,
 } from './lib/template.js'
 
-export const inject = ['tools', 'webServer', 'connection']
+export const inject = ['tools', 'webServer']
 
 /** Route prefix served by the Web carrier. */
 const API_PREFIX = '/dsh-pptx-studio/api'
@@ -81,6 +81,7 @@ const ASSET_TYPES = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
 }
 /** Content type of a built .pptx. */
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
@@ -386,6 +387,73 @@ function uniquePptxTarget(dir, title) {
     if (!existsSync(candidate)) return candidate
   }
   return join(dir, `${stem}-${Date.now()}.pptx`)
+}
+
+/**
+ * Same "never eat a file" rule for the other export formats.
+ * @param {string} dir - absolute directory the user picked.
+ * @param {unknown} title - deck title.
+ * @param {string} ext - extension including the dot (`.pdf`).
+ * @returns {string} absolute output path that does not exist yet.
+ */
+function uniqueFileTarget(dir, title, ext) {
+  const stem = deckFileStem(title)
+  for (let index = 0; index < 1000; index += 1) {
+    const candidate = join(dir, index === 0 ? `${stem}${ext}` : `${stem} (${index})${ext}`)
+    if (!existsSync(candidate)) return candidate
+  }
+  return join(dir, `${stem}-${Date.now()}${ext}`)
+}
+
+/**
+ * A PNG export writes a folder of images, so the folder itself must step aside.
+ * @param {string} dir - absolute directory the user picked.
+ * @param {unknown} title - deck title.
+ * @returns {string} absolute folder path that does not exist yet.
+ */
+function uniqueDirTarget(dir, title) {
+  const stem = deckFileStem(title)
+  for (let index = 0; index < 1000; index += 1) {
+    const candidate = join(dir, index === 0 ? stem : `${stem} (${index})`)
+    if (!existsSync(candidate)) return candidate
+  }
+  return join(dir, `${stem}-${Date.now()}`)
+}
+
+/**
+ * Clamp a requested raster width into something a laptop can render.
+ * @param {unknown} value - requested px width.
+ * @returns {number} width between 640 and 4096.
+ */
+function clampWidth(value) {
+  const width = Number(value)
+  if (!Number.isFinite(width)) return 1920
+  return Math.max(640, Math.min(4096, Math.round(width)))
+}
+
+/**
+ * Turn `all` / `2` / `1,3-4` into the range string `snapshot.py` understands.
+ * Out-of-range page numbers are dropped; nothing left means "all pages".
+ * @param {unknown} value - requested range.
+ * @param {number} total - slide count.
+ * @returns {string} `all` or a comma list of 1-based page numbers.
+ */
+function normalizeRange(value, total) {
+  const text = typeof value === 'number' ? String(value) : String(value ?? '').trim()
+  if (text === '' || text.toLowerCase() === 'all') return 'all'
+  const kept = text.split(',').map((chunk) => {
+    const one = chunk.trim()
+    if (/^\d+-\d+$/.test(one)) {
+      const [head, tail] = one.split('-').map(Number)
+      return head >= 1 && tail <= total && head <= tail ? one : ''
+    }
+    if (/^\d+$/.test(one)) {
+      const page = Number(one)
+      return page >= 1 && page <= total ? one : ''
+    }
+    return ''
+  }).filter((one) => one !== '')
+  return kept.length === 0 ? 'all' : kept.join(',')
 }
 
 /**
@@ -2331,7 +2399,7 @@ export async function apply(ctx, config = {}) {
    * @param {string|undefined} directory - optional absolute folder the user picked in the Host's own directory picker; when set it wins over `target` and the file is named after the deck (never overwriting).
    * @returns {Promise<Record<string, unknown>>} export receipt.
    */
-  async function exportDeck(entry, target, templatePath, directory) {
+  async function exportDeck(entry, target, templatePath, directory, options = {}) {
     // Gate the export on a clean deck: the .pptx is the deliverable, so it is
     // the last place a data mistake is allowed to slip through.
     const audit = auditDeck(entry.model)
@@ -2341,11 +2409,25 @@ export async function apply(ctx, config = {}) {
     // Template mode: the .pptx is supposed to look like the template and say
     // what the HTML sheet says. Name the drift instead of shipping a file that
     // quietly disagrees with what the user approved on screen.
+    const format = options.format === 'pdf' || options.format === 'png' ? options.format : 'pptx'
     const specForExport = templateSpecOf(entry)
     const consistency = specForExport ? previewConsistency(entry.model, /** @type {any} */ (entry.model.pipeline?.preview)) : []
-    if (consistency.length > 0) {
+    if (format === 'pptx' && consistency.length > 0) {
       return fail('template-inconsistent', `幻灯片与 HTML 模版/模板有 ${consistency.length} 处不一致，拒绝导出（文件未被写出）。先 pptx_studio_verify 看全部问题：` + consistency.slice(0, 6).map((issue) => `
 - ${issue}`).join(''))
+    }
+    if (format !== 'pptx') {
+      // PDF/PNG 是快照，不是权威件：一致性只降级成警告，照实画用户屏幕上的样子。
+      return exportMedia(entry, {
+        format,
+        engine: typeof options.engine === 'string' ? options.engine : 'snapshot',
+        range: options.range,
+        width: options.width,
+        target,
+        directory,
+        consistency,
+        warnings: audit.warnings,
+      })
     }
     entry.persist()
     const deckFile = join(entry.dir, 'deck.json')
@@ -2395,6 +2477,120 @@ export async function apply(ctx, config = {}) {
     }
     if (warnings.length > 0) receipt.warnings = warnings.slice(0, 20)
     return receipt
+  }
+
+  /**
+   * Export PDF / PNG snapshots by rasterising the deck model.
+   *
+   * PDF/PNG 是快照：画布模型直出，跨平台零引擎。`.pptx` 仍是权威件，所以模板
+   * 一致性在这里只降级成警告，不拦（用户要的就是「屏幕上什么样，就交什么样」）。
+   * @param {import('./lib/store.js').DeckEntry} entry - deck entry.
+   * @param {{format: 'pdf'|'png', engine: string, range: unknown, width: unknown,
+   *   target?: string, directory?: string, consistency?: string[], warnings?: string[]}} plan - what to write.
+   * @returns {Promise<Record<string, unknown>>} export receipt.
+   */
+  async function exportMedia(entry, plan) {
+    const format = plan.format
+    const stage = normalizeRange(plan.range, entry.model.slides?.length ?? 0)
+    const width = clampWidth(plan.width)
+    const notes = [...(plan.warnings ?? [])]
+    if (Array.isArray(plan.consistency) && plan.consistency.length > 0) {
+      notes.push(`模板一致性有 ${plan.consistency.length} 处不一致：快照按画布现状画出，不一致处不会自动修`)
+    }
+    entry.persist()
+    const deckFile = join(entry.dir, 'deck.json')
+    const mediaRoot = join(entry.dir, 'media')
+    mkdirSync(mediaRoot, { recursive: true })
+    const picked = typeof plan.directory === 'string' && plan.directory.trim() !== ''
+      ? plan.directory.trim()
+      : null
+    try {
+      /** @type {Record<string, any>} */
+      let report
+      let out = ''
+      let pages = []
+      let bytes = 0
+      if (format === 'png') {
+        const dir = picked !== null
+          ? uniqueDirTarget(picked, entry.model.title)
+          : typeof plan.target === 'string' && plan.target.trim() !== ''
+            ? workspacePath(entry.cwd, plan.target, '')
+            : join(mediaRoot, 'png')
+        mkdirSync(dir, { recursive: true })
+        report = await python.run('snapshot.py', [
+          deckFile, '--out', dir, '--width', String(width), '--range', stage, '--format', 'png',
+        ], { timeoutMs: 180_000 })
+        pages = Array.isArray(report.pages) ? report.pages : []
+        bytes = pages.reduce((sum, page) => sum + Number(page.bytes ?? 0), 0)
+        out = dir
+      } else {
+        const pagesDir = join(mediaRoot, 'pdf-pages')
+        report = await python.run('snapshot.py', [
+          deckFile, '--out', pagesDir, '--width', String(width), '--range', stage, '--format', 'jpeg',
+        ], { timeoutMs: 180_000 })
+        pages = Array.isArray(report.pages) ? report.pages : []
+        const target = picked !== null
+          ? uniqueFileTarget(picked, entry.model.title, '.pdf')
+          : typeof plan.target === 'string' && plan.target.trim() !== ''
+            ? workspacePath(entry.cwd, plan.target, '')
+            : join(mediaRoot, 'deck.pdf')
+        const file = extname(target).toLowerCase() === '.pdf' ? target : `${target}.pdf`
+        const pdf = await python.run('pdf_from_images.py', [
+          deckFile, file, '--images', pagesDir, '--title', String(entry.model.title ?? ''),
+        ], { timeoutMs: 180_000 })
+        out = String(pdf.path ?? file)
+        bytes = Number(pdf.bytes ?? 0)
+      }
+      if (!entry.model.exports || typeof entry.model.exports !== 'object') entry.model.exports = {}
+      /** @type {any} */ (entry.model.exports)[format] = {
+        path: out,
+        at: new Date().toISOString(),
+        engine: 'snapshot',
+        pages: pages.length,
+        bytes,
+      }
+      entry.persist()
+      const fonts = /** @type {any} */ (report.fonts) ?? {}
+      if (fonts.cjk === false) notes.push('这台机器没找到中文字体，渲染出的文字可能是方块（可用 PPTX_STUDIO_FONT 指定字体文件）')
+      if (Array.isArray(report.warnings) && report.warnings.length > 0) notes.push(...report.warnings.slice(0, 8))
+      const event = emit(entry, {
+        type: 'saved',
+        format,
+        engine: 'snapshot',
+        path: out,
+        bytes,
+        slides: pages.length,
+      })
+      log('info', `pptx-studio: 导出 ${format} ${out}（${pages.length} 页 / ${bytes} 字节）`)
+      /** @type {Record<string, unknown>} */
+      const receipt = {
+        ok: true,
+        deckId: entry.model.id,
+        format,
+        engine: 'snapshot',
+        fidelity: 'snapshot',
+        path: out,
+        pages: pages.length,
+        bytes,
+        width: Number(report.width ?? width),
+        height: Number(report.height ?? 0),
+        fonts: { cjk: fonts.cjk !== false, path: fonts.path ?? null },
+        pipeline: pipelineSummary(entry.model),
+        seq: event.seq,
+        hint: format === 'png'
+          ? 'PNG 是一页一张图（按页命名），适合贴进文档或聊天；要可编辑的成果仍用 .pptx。'
+          : 'PDF 是画布快照（文字不可选中），适合直接分发看；要可编辑的成果仍用 .pptx。',
+      }
+      if (format === 'png') receipt.files = pages.slice(0, 12).map((page) => page.file)
+      if (notes.length > 0) receipt.warnings = notes.slice(0, 20)
+      return receipt
+    } catch (error) {
+      const code = String(/** @type {any} */ (error)?.code ?? '')
+      if (code === 'python-unavailable') {
+        return fail('python-unavailable', '导出 PDF/PNG 需要 python + Pillow：装好 Pillow 或在插件配置里设 python 路径。画布本身不受影响。')
+      }
+      return fail('export-failed', `导出 ${format} 失败：${error instanceof Error ? error.message : String(error)}。画布内容没有丢，可重试。`)
+    }
   }
 
   /**
@@ -2503,10 +2699,14 @@ export async function apply(ctx, config = {}) {
   const exportTool = {
     name: 'pptx_studio_export',
     output: { schema: OUTPUT_SCHEMA, render: renderReceipt },
-    description: '把当前画布导出成真实的 .pptx（python-pptx 生成，原生可编辑，含转场/动画/备注/背景/图表）。返回文件绝对路径与页数/字节数/特效统计。',
+    description: '把当前画布导出成文件。format=pptx（默认）出原生可编辑的 .pptx（含转场/动画/备注/背景/图表）；format=pdf / png 出画布快照（跨平台、零 Office 依赖，图片型 PDF 与逐页 PNG）。返回路径与页数/字节数/引擎。',
     parameters: {
       deck: { type: 'string', required: true, description: 'deckId。' },
       path: { type: 'string', description: '可选输出路径（工作区内），默认 .pptx-studio/<deckId>/deck.pptx。' },
+      format: { type: 'string', description: 'pptx（默认，可编辑权威件）| pdf | png（后两者是画布快照）。' },
+      range: { type: 'string', description: 'pdf/png 的页范围：all（默认）或 "2" / "1,3-4"（1 起）。' },
+      width: { type: 'number', description: 'pdf/png 的栅格宽度（px，默认 1920，范围 640–4096）。' },
+      engine: { type: 'string', description: 'pdf/png 的渲染引擎，当前只有 snapshot（画布模型直出）。' },
       force: { type: 'boolean', description: '跳过「调研 → HTML 预览」流程（不建议）。' },
     },
     /**
@@ -2524,9 +2724,136 @@ export async function apply(ctx, config = {}) {
       }
       const templatePath = entry.model.template?.path ?? null
       try {
-        return await exportDeck(entry, args.path, templatePath)
+        return await exportDeck(entry, args.path, templatePath, undefined, {
+          format: args.format,
+          range: args.range,
+          width: args.width,
+          engine: args.engine,
+        })
       } catch (error) {
         return fail('export-failed', `导出失败：${error instanceof Error ? error.message : String(error)}。先修好再重试，画布内容没有丢。`)
+      }
+    },
+  }
+
+  /**
+   * `pptx_studio_notes`: write speaker notes (讲稿) into pages.
+   *
+   * The wording belongs to the model; this tool only persists it. That split is
+   * the same one used everywhere else in this plugin: the model thinks, the
+   * tool guards the model.
+   */
+  const notesTool = {
+    name: 'pptx_studio_notes',
+    output: { schema: OUTPUT_SCHEMA, render: renderReceipt },
+    description:
+      '写演讲者备注（讲稿）：措辞由模型给，这个工具只负责落盘。notes 逐页写入（index 从 1 起，每页 60–180 字、口语化、带「接下来」这类衔接词）；pages:"clear" 清空全部备注。某页已有手写备注时返回 notes-exist 并列出页号，确需覆盖再传 overwrite:true。',
+    parameters: {
+      deck: { type: 'string', required: true, description: 'deckId。' },
+      notes: {
+        type: 'array',
+        description: '逐页讲稿，可只写其中几页。',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            index: { type: 'integer', required: true, description: '第几页（1 起）。' },
+            text: { type: 'string', required: true, description: '这一页的口语化讲稿（60–180 字）。' },
+          },
+        },
+      },
+      pages: { type: 'string', description: '传 "clear" 清空全部备注。' },
+      tone: { type: 'string', description: '语气与受众（如「面向管理层、口语化」），只记在 notesMeta 里。' },
+      overwrite: { type: 'boolean', description: '覆盖已有手写备注（默认不覆盖，返 notes-exist）。' },
+    },
+    /**
+     * @param {Record<string, any>} args - tool args.
+     * @param {any} exec - execution context.
+     * @returns {Promise<Record<string, unknown>>} receipt.
+     */
+    async execute(args, exec) {
+      const found = requireDeck(args, exec)
+      if (/** @type {any} */ (found).error) return /** @type {any} */ (found).error
+      const entry = /** @type {any} */ (found).entry
+      const slides = Array.isArray(entry.model.slides) ? entry.model.slides : []
+      if (slides.length === 0) {
+        return fail('empty-deck', '还没有页可写讲稿：先 pptx_studio_plan + pptx_studio_slide。')
+      }
+      const clearing = String(args.pages ?? '').trim().toLowerCase() === 'clear'
+      if (clearing) {
+        let cleared = 0
+        for (const slide of slides) {
+          if (typeof slide.notes === 'string' && slide.notes.trim() !== '') {
+            slide.notes = ''
+            delete slide.notesMeta
+            cleared += 1
+          }
+        }
+        if (cleared > 0) {
+          entry.model.meta = { ...(entry.model.meta ?? {}), updatedAt: new Date().toISOString() }
+          entry.persist()
+        }
+        toolLog('notes', entry, `cleared=${cleared}`)
+        return { ok: true, deckId: entry.model.id, cleared, slides: slides.length, hint: `讲稿已清空 ${cleared} 页（元素与文字未动）。` }
+      }
+      const list = Array.isArray(args.notes) ? args.notes : []
+      if (list.length === 0) {
+        return fail('notes-empty', '没收到讲稿：传 notes:[{index, text}]，或用 pages:"clear" 清空。')
+      }
+      /** @type {string[]} */
+      const bad = []
+      /** @type {Array<{index: number, slide: Record<string, any>, text: string}>} */
+      const targets = []
+      for (const one of list) {
+        if (one === null || typeof one !== 'object') {
+          bad.push('有一条不是 {index, text} 对象')
+          continue
+        }
+        const index = Number(/** @type {any} */ (one).index)
+        const text = typeof /** @type {any} */ (one).text === 'string' ? /** @type {any} */ (one).text.trim() : ''
+        const slide = Number.isInteger(index) ? slides[index - 1] : null
+        if (!slide) {
+          bad.push(`第 ${JSON.stringify(/** @type {any} */ (one).index)} 页不存在`)
+          continue
+        }
+        if (text === '') {
+          bad.push(`第 ${index} 页讲稿是空的`)
+          continue
+        }
+        targets.push({ index, slide, text })
+      }
+      if (bad.length > 0) {
+        return fail('notes-invalid', `这些条目写不进去：${bad.slice(0, 6).join('；')}。可用页号 1–${slides.length}。`)
+      }
+      const manual = targets
+        .filter((target) => typeof target.slide.notes === 'string'
+          && target.slide.notes.trim() !== ''
+          && /** @type {any} */ (target.slide.notesMeta)?.generated !== true)
+        .map((target) => target.index)
+      if (manual.length > 0 && args.overwrite !== true) {
+        return fail('notes-exist', `第 ${manual.join('/')} 页已有手写备注，没有覆盖（这是老规矩：手写的东西先问一句）。确认覆盖就传 overwrite:true。`)
+      }
+      const at = new Date().toISOString()
+      const tone = typeof args.tone === 'string' ? args.tone.slice(0, 80) : ''
+      let words = 0
+      for (const target of targets) {
+        target.slide.notes = target.text.slice(0, 4000)
+        target.slide.notesMeta = { generated: true, tone, words: target.text.length, at }
+        words += target.text.length
+        emit(entry, { type: 'notes', slideId: target.slide.id, index: target.index, length: target.text.length })
+      }
+      entry.model.meta = { ...(entry.model.meta ?? {}), updatedAt: at }
+      entry.persist()
+      const average = Math.round(words / targets.length)
+      toolLog('notes', entry, `written=${targets.length} avg=${average}`)
+      return {
+        ok: true,
+        deckId: entry.model.id,
+        written: targets.length,
+        slides: slides.length,
+        averageWords: average,
+        overwritten: manual.length > 0,
+        hint: `讲稿已写进 ${targets.length} 页备注（平均 ${average} 字/页）；导出 .pptx 时随页带走，PDF/PNG 不显示备注。`,
       }
     },
   }
@@ -2535,7 +2862,7 @@ export async function apply(ctx, config = {}) {
    * Register every tool exactly once, disposed with the plugin.
    */
   const defineTool = await loadDefineTool(ctx, log)
-  const toolDefs = [openTool, templateTool, researchTool, previewTool, deckTool, planTool, slideTool, addElementTool, patchTool, inspectTool, verifyTool, exportTool]
+  const toolDefs = [openTool, templateTool, researchTool, previewTool, deckTool, planTool, slideTool, addElementTool, patchTool, inspectTool, verifyTool, exportTool, notesTool]
   for (const tool of toolDefs) {
     // Every call is tracked: the canvas subscribes to the feed so it can switch
     // to the deck a running call writes (and say which step is running).
@@ -2553,19 +2880,6 @@ export async function apply(ctx, config = {}) {
     : registerBundledSkills(ctx, { log })
 
   // ── web routes ─────────────────────────────────────────────────────────────
-
-  /**
-   * Only the local, authenticated page may call these routes.
-   * @param {import('node:http').IncomingMessage} req - request.
-   * @returns {boolean} whether the caller is admitted.
-   */
-  function admits(req) {
-    try {
-      return ctx.connection.requestRejection(req) === undefined
-    } catch {
-      return false
-    }
-  }
 
   /**
    * Refuse a save folder before the export tries to write into it.
@@ -2778,9 +3092,11 @@ export async function apply(ctx, config = {}) {
       // workspace `assets/` folder cannot shadow the deck's own image.
       candidates.push(resolve(entry.dir, value))
       candidates.push(resolve(entry.cwd, value))
-    } else if (value.startsWith('template/') || value.startsWith('./template/')) {
-      // Template plates live under `<deck>/template/…` (this deck's own copy),
-      // so that prefix resolves against the deck directory first.
+    } else if (value.startsWith('template/') || value.startsWith('./template/')
+      || value.startsWith('media/') || value.startsWith('./media/')) {
+      // Template plates live under `<deck>/template/…`, and PDF/PNG snapshots
+      // under `<deck>/media/…` — both are this deck's own copies, so those
+      // prefixes resolve against the deck directory first.
       candidates.push(resolve(entry.dir, value))
       candidates.push(resolve(entry.cwd, value))
     } else {
@@ -2947,11 +3263,12 @@ export async function apply(ctx, config = {}) {
       ctx.webServer.register({
         kind: 'prefix',
         path: API_PREFIX,
+        // The current WebServer authenticates before dispatch and passes the
+        // admitted Peer to the handler. Calling the removed legacy
+        // connection.requestRejection() here used to turn every request into
+        // a self-inflicted 403 after a DSH upgrade.
+        auth: 'required',
         handler: async (req, res) => {
-          if (!admits(req)) {
-            writeJson(res, 403, { ok: false, code: 'forbidden' })
-            return
-          }
           const url = new URL(req.url ?? '/', 'http://dsh.internal')
           if (!url.pathname.startsWith(`${API_PREFIX}/`)) {
             writeJson(res, 404, { ok: false, code: 'not-found' })
@@ -2961,7 +3278,44 @@ export async function apply(ctx, config = {}) {
           const head = parts[0] ?? ''
           try {
             if (head === 'health' && req.method === 'GET') {
-              writeJson(res, 200, { ok: true, name: 'dsh-pptx-studio', decks: store.decks.size, skills: skillState.skills })
+              writeJson(res, 200, {
+                ok: true,
+                name: 'dsh-pptx-studio',
+                decks: store.decks.size,
+                skills: skillState.skills,
+                render: {
+                  platform: process.platform,
+                  snapshot: true,
+                  pdf: true,
+                  png: true,
+                  powerpoint: process.platform === 'win32',
+                },
+              })
+              return
+            }
+            // What this host can actually render: the canvas is engine-free, the
+            // .pptx writer needs python-pptx, PDF/PNG need Pillow + a CJK font.
+            if (head === 'engines' && req.method === 'GET') {
+              /** @type {Record<string, any>} */
+              const report = {
+                ok: true,
+                platform: process.platform,
+                engines: { snapshot: { ok: true, kind: 'model' }, powerpoint: { ok: process.platform === 'win32', kind: 'office' } },
+                fonts: null,
+                python: null,
+              }
+              try {
+                const fonts = await python.run('fonts.py', [], { timeoutMs: 15_000 })
+                report.fonts = fonts
+                report.python = { ok: true }
+              } catch (error) {
+                report.python = {
+                  ok: false,
+                  code: String(/** @type {any} */ (error)?.code ?? 'python-failed'),
+                  message: error instanceof Error ? error.message : String(error),
+                }
+              }
+              writeJson(res, 200, report)
               return
             }
             // The canvas opens before the deck exists. This feed tells it which
@@ -3277,10 +3631,23 @@ export async function apply(ctx, config = {}) {
                   typeof body.path === 'string' ? body.path : undefined,
                   entry.model.template?.path ?? null,
                   directory === '' ? undefined : directory,
+                  {
+                    format: typeof body.format === 'string' ? body.format : 'pptx',
+                    range: body.range ?? body.slide ?? 'all',
+                    width: body.width,
+                    engine: typeof body.engine === 'string' ? body.engine : 'snapshot',
+                  },
                 )
                 writeJson(res, 200, {
                   ok: true,
-                  value: { ...receipt, download: `${API_PREFIX}/download?deck=${encodeURIComponent(entry.model.id)}` },
+                  value: {
+                    ...receipt,
+                    // `/download` serves the .pptx; a PDF/PNG receipt must not
+                    // hand the canvas a link that would download something else.
+                    download: receipt.format === 'pdf' || receipt.format === 'png'
+                      ? undefined
+                      : `${API_PREFIX}/download?deck=${encodeURIComponent(entry.model.id)}`,
+                  },
                 })
               } catch (error) {
                 writeJson(res, 500, { ok: false, code: 'export-failed', message: error instanceof Error ? error.message : String(error) })

@@ -16,6 +16,9 @@ description: 生成或修改 .pptx 的唯一通道（dsh-pptx-studio 插件）�
 3. `pptx-research-deck`、`office-pptx` 等技能里若出现 python-pptx 手搓路线，与本技能冲突时**以本技能为准**；
    它们的价值只在「核查已有 pptx」——溢出检测、PowerPoint COM 导图，可以借来用。
 4. 例外仅两条：用户明说「不要用插件，手写脚本」；或 `pptx_studio_*` 不在当前工具表里。除此之外没有第三种。
+5. **说清模板模式的边界**：给了 `.pptx` 模板时，插件是「底图 + 文字字段重填」，页内装饰与已有元素
+   **不能选中或逐个改**。用户说「改第 7 页那张图 / 换个图标」时，先说明这条，再给替代：改模板回 PowerPoint
+   改完重跑 `pptx_studio_template`，或在该页加 `extra` 图元盖上去。不要含糊承诺「任何 pptx 都能原样改」。
 
 ## When to use
 
@@ -45,8 +48,29 @@ description: 生成或修改 .pptx 的唯一通道（dsh-pptx-studio 插件）�
    模板模式下**不要自己算 box**：传 `templateSlide` + `fields`，位置/字号由模板字段决定；加图元用 `extra`。
 6. **`pptx_studio_deck` / `pptx_studio_inspect` / `pptx_studio_verify`**：改画布尺寸、主题配色字体；
    回读当前模型核对；校验幻灯片与模板/HTML 模版是否一致（导出前跑）。
-7. **`pptx_studio_export`**：导出真 `.pptx`（默认 `.pptx-studio/<deckId>/deck.pptx`，或传 `path`）。
+7. **`pptx_studio_export`**：默认导出真 `.pptx`（默认 `.pptx-studio/<deckId>/deck.pptx`，或传 `path`）。
    返回绝对路径、页数、字节数与特效统计；把路径交给用户，或用 `present` 交付。
+   要 PDF / PNG 时传 `format:'pdf'|'png'`（可选 `range:'all'|'2'|'1,3-4'`、`width:1920`）：这两个是**画布快照**，
+   跨平台、零 Office 依赖，但文字不可选中、贴合本机字体——可编辑的成果永远以 `.pptx` 为准。
+
+## 导出与讲稿（0.4 起）
+
+**三种交付形态，各说各的实话**：
+
+- `.pptx`（默认，权威件）：原生可编辑，转场/动画/备注/图表都在；模板模式要过 `verify`。
+- `pdf`（快照）：每页一张图包进 PDF，三平台都能出（不需要 PowerPoint/LibreOffice），文字**不可选中**；
+  版式与画布一致，字体按本机解析——要「跟 PowerPoint 逐像素一致」就别承诺，成品给人看、不给改。
+- `png`（快照）：一页一张图，按页号命名（`01.png`），适合贴文档、贴聊天、做附件预览。
+
+选择口径：用户要「能改」「要交源文件」→ pptx；要「发出去看」「插进别的文档」「手机上翻」→ pdf/png。
+页数多时先问一句要不要只导当前页（`range`）。
+
+**讲稿**（`pptx_studio_notes`）：
+- 措辞由模型给，工具只落盘：`notes:[{index, text}]`，index 从 1 起。
+- 每页 **60–180 字**、口语化、用「在正式开始之前」「接下来」这类衔接词，不照抄页面标题、不写书面摘要。
+- 页上已有**手写**备注时工具返回 `notes-exist` 并列页号——先问用户是否覆盖，确认后再传 `overwrite:true`。
+- `pages:'clear'` 清空全部讲稿（元素与文字不动）。
+- 讲稿只进 `.pptx` 的备注页；PDF/PNG 里看不到，别向用户承诺。
 
 ## 模板模式分支（给了 .pptx 模板就走这条）
 
@@ -92,6 +116,9 @@ description: 生成或修改 .pptx 的唯一通道（dsh-pptx-studio 插件）�
 - 图表要 `chart.categories` + `chart.series:[{name, values}]`，别只给一张图。
 - 图片 `src` 用 deck 目录下的 `assets/...`（画布上传会落到这里），预览稿里才用 data URL。
 - 导出后不要再用 python 重开改写；要改就回画布改，再导出一次——画布才是唯一事实来源。
+- **别把 PDF/PNG 说成「可编辑」**：它们是快照（收据里 `fidelity: snapshot`）。用户回头要改排版，
+  只能回画布改再导 `.pptx`；说反了就是承诺错位。
+- **别用 `pptx_studio_notes` 盖手写备注**：没有 `overwrite:true` 时它会拒；先问用户。
 
 ## Verification
 
@@ -101,3 +128,5 @@ description: 生成或修改 .pptx 的唯一通道（dsh-pptx-studio 插件）�
 - 模板模式：`pptx_studio_verify` 返回 `ok:true`（issues 为空）再 export；导出后每页底图与模板同款、
   文字位置/字号未漂移；`template-inconsistent` 一律视为「HTML 与幻灯片对不上」，先补齐再导。
 - 工作区里**没有** `build_deck.py` 一类脚本落盘——落了就说明走错了路。
+- 出 PDF/PNG 时收据里 `engine: snapshot`、`pages` 等于所选页数；`warnings` 里有「没有中文字体」
+  就必须告诉用户（文字可能是方块，用 `PPTX_STUDIO_FONT` 指定字体文件）。

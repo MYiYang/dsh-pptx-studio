@@ -365,4 +365,38 @@ test('auditDeck grades the whole model and checks the design-sheet page count', 
   assert.ok(auditDeck(offPage).errors.some((line) => /超出画布/), 'off-canvas elements surface at deck level too')
 })
 
+test('export receipts survive a reload and drop junk entries', () => {
+  const fresh = createDeck({ id: 'd1' })
+  assert.deepEqual(fresh.exports, {}, 'a new deck starts with no export receipts')
+  const deck = normalizeDeck({
+    id: 'd2',
+    exports: {
+      pdf: { path: 'C:/x/deck.pdf', at: '2026-12-11T00:00:00.000Z', engine: 'snapshot', pages: 3, bytes: 1024 },
+      png: { path: 'C:/x/media/png', pages: 3 },
+      pptx: { path: '' },
+      junk: { path: 'nope' },
+    },
+  }, 'd2')
+  assert.equal(deck.exports.pdf.engine, 'snapshot')
+  assert.equal(deck.exports.pdf.pages, 3)
+  assert.equal(deck.exports.png.path, 'C:/x/media/png')
+  assert.equal(deck.exports.png.engine, '')
+  assert.equal(deck.exports.pptx, undefined, 'an empty path is not a receipt')
+  assert.equal(deck.exports.junk, undefined, 'only pptx/pdf/png are tracked')
+  const legacy = normalizeDeck({ id: 'd3', slides: [] }, 'd3')
+  assert.deepEqual(legacy.exports, {}, 'decks written before this field load with an empty receipt map')
+})
+
+test('notes and their provenance are optional and survive a reload', () => {
+  const deck = normalizeDeck({
+    id: 'd4',
+    slides: [{ id: 's1', notes: '讲稿内容', notesMeta: { generated: true, tone: '口语化', words: 4 }, elements: [{ id: 'e', type: 'text', box: [1, 1, 2, 1], text: 'x' }] }],
+  }, 'd4')
+  assert.equal(deck.slides[0].notes, '讲稿内容')
+  assert.equal(deck.slides[0].notesMeta.generated, true)
+  assert.equal(deck.slides[0].notesMeta.words, 4)
+  const handWritten = normalizeDeck({ id: 'd5', slides: [{ id: 's1', notes: '手写', elements: [{ id: 'e', type: 'text', box: [1, 1, 2, 1], text: 'x' }] }] }, 'd5')
+  assert.equal(handWritten.slides[0].notesMeta, undefined, 'a hand-written note has no provenance')
+})
+
 console.log(`\nmodel: ${passed} checks passed`)

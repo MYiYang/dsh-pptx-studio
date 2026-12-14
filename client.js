@@ -112,6 +112,27 @@ window.__ModuleLoader__.load({
       'actions.savedAt': '已保存 {name}（{size}）',
       'actions.exportedAt': '已导出到 {path}',
       'actions.exportCancelled': '已取消，未导出',
+      'export.menu': '导出 ▾',
+      'export.menuHint': '导出 PDF/PNG，或另存 PPTX 到别处（Ctrl+Shift+E）',
+      'export.format': '格式',
+      'export.format.pptx': 'PPTX（可编辑）',
+      'export.format.pdf': 'PDF（画布快照）',
+      'export.format.png': 'PNG（逐页图片）',
+      'export.range': '范围',
+      'export.range.all': '全部页',
+      'export.range.current': '当前页',
+      'export.width': '宽度',
+      'export.run': '导出',
+      'export.cancel': '取消',
+      'export.done': '已导出 {path}',
+      'export.failed': '导出失败：{message}',
+      'export.hintPptx': '另存一份 .pptx 到你选的文件夹。',
+      'export.hintPdf': 'PDF 是画布快照（文字不可选中），可编辑成果仍用 PPTX。',
+      'export.hintPng': '一页一张图，按页号命名，适合贴进文档或聊天。',
+      'notes.generate': '讲稿',
+      'notes.asked': '已请 DSH 生成讲稿（会写进演讲者备注）',
+      'notes.noChannel': '没有可用的对话通道：直接在对话里说「给每页写讲稿」即可',
+      'notes.hint': '按页生成 60–180 字口语化讲稿（Ctrl+Shift+N）',
       'actions.handedOver': '已交给浏览器下载：{name}',
       'actions.noChannel': '这个环境里没有可用的保存通道，导出失败',
       'actions.staleHost': '宿主还没重载：文件其实写到了 {path}。重载插件后再试。',
@@ -397,6 +418,27 @@ window.__ModuleLoader__.load({
       'actions.savedAt': 'Saved {name} ({size})',
       'actions.exportedAt': 'Exported to {path}',
       'actions.exportCancelled': 'Cancelled — nothing exported',
+      'export.menu': 'Export ▾',
+      'export.menuHint': 'Export PDF/PNG, or save the .pptx elsewhere (Ctrl+Shift+E)',
+      'export.format': 'Format',
+      'export.format.pptx': 'PPTX (editable)',
+      'export.format.pdf': 'PDF (canvas snapshot)',
+      'export.format.png': 'PNG (one image per page)',
+      'export.range': 'Pages',
+      'export.range.all': 'All pages',
+      'export.range.current': 'Current page',
+      'export.width': 'Width',
+      'export.run': 'Export',
+      'export.cancel': 'Cancel',
+      'export.done': 'Exported to {path}',
+      'export.failed': 'Export failed: {message}',
+      'export.hintPptx': 'Save a copy of the .pptx into a folder you pick.',
+      'export.hintPdf': 'PDF is a canvas snapshot (text is not selectable); use PPTX for the editable artefact.',
+      'export.hintPng': 'One image per page, named by page number.',
+      'notes.generate': 'Notes',
+      'notes.asked': 'Asked DSH to write speaker notes',
+      'notes.noChannel': 'No chat channel available: just ask for notes in the conversation',
+      'notes.hint': 'Write 60–180 characters of spoken notes per page (Ctrl+Shift+N)',
       'actions.handedOver': 'Handed to the browser ({name})',
       'actions.noChannel': 'No save channel is available in this environment',
       'actions.staleHost': 'The Host has not reloaded yet: the file actually went to {path}. Reload the plugin and retry.',
@@ -728,6 +770,13 @@ window.__ModuleLoader__.load({
 .ps-btn.ghost:hover:not(:disabled){background:var(--ps-hover);color:var(--ps-fg)}
 .ps-btn.icon{width:24px;padding:0;font-size:12px;line-height:1}
 .ps-select{padding-right:4px}
+/* ── export panel: format / range / width, inline under the header row ─── */
+.ps-export{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px;border:1px solid var(--ps-border-strong);
+  border-radius:10px;background:var(--ps-bg);box-shadow:0 1px 2px rgba(15,23,42,.05)}
+.ps-export .ps-label{font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--ps-fg-muted)}
+.ps-export select{height:24px;border:1px solid var(--ps-border);border-radius:6px;background:var(--ps-elevated);
+  color:var(--ps-fg);font:inherit;font-size:11px;padding:0 4px}
+.ps-export .ps-hint{flex:1 1 100%;font-size:10px;color:var(--ps-fg-muted)}
 .ps-select option{background:var(--ps-elevated);color:var(--ps-fg)}
 .ps-btn[data-active="true"]{background:var(--ps-hover);color:var(--ps-fg);border-color:var(--ps-border-strong)}
 .ps-btn.danger{color:var(--ps-danger)}
@@ -800,6 +849,8 @@ window.__ModuleLoader__.load({
 .ps-skeleton-paper::after{content:'';position:absolute;inset:0;
   background:linear-gradient(100deg,transparent 20%,rgba(148,163,184,.16) 50%,transparent 80%);
   background-size:220% 100%;animation:ps-shimmer 1.6s linear infinite;pointer-events:none}
+.ps-root[data-ps-root="error"] .ps-skeleton-paper::after,
+.ps-root[data-ps-root="error"] .ps-thumb.ghost{animation:none;opacity:.45}
 .sk-line,.sk-block{display:block;border-radius:4px;background:rgba(148,163,184,.2)}
 .ps-skeleton-hint{color:var(--ps-fg-muted);font-size:11px;text-align:center;max-width:300px;line-height:1.5}
 .ps-thumb.ghost{display:block;border-style:dashed;border-color:color-mix(in srgb,var(--ps-border-strong) 70%,transparent);
@@ -2355,7 +2406,12 @@ window.__ModuleLoader__.load({
       const [marquee, setMarquee] = useState(null) // {x1,y1,x2,y2} in inches
       const [editing, setEditing] = useState(null) // {elementId, value}
       const [dirty, setDirty] = useState(0)
-      const [busy, setBusy] = useState('') // '' | 'export' | 'upload'
+      const [busy, setBusy] = useState('') // '' | 'export' | 'download' | 'export-pdf' | 'export-png' | 'upload'
+      // Export panel: PPTX (save a copy) or a PDF/PNG snapshot of the canvas.
+      const [exportOpen, setExportOpen] = useState(false)
+      const [exportFormat, setExportFormat] = useState('pdf')
+      const [exportRange, setExportRange] = useState('all')
+      const [exportWidth, setExportWidth] = useState(1920)
       const [dragOver, setDragOver] = useState(false)
       const [history, setHistory] = useState({ undo: 0, redo: 0 })
       const [titleDraft, setTitleDraft] = useState('')
@@ -2407,6 +2463,8 @@ window.__ModuleLoader__.load({
       const deckRef = useRef(null)
       /** Deck id of the current render; in-flight loads compare against it. */
       const deckIdRef = useRef(deckId)
+      /** Only the newest `/decks` response may write list/error/selection state. */
+      const decksRequestRef = useRef(0)
       const followRef = useRef(true)
       const selectionRef = useRef(null)
       const pendingRef = useRef(0)
@@ -2612,22 +2670,31 @@ window.__ModuleLoader__.load({
        * @returns {Promise<any[]>} decks.
        */
       const loadDecks = useCallback(async () => {
+        const requestId = ++decksRequestRef.current
+        const requestDeckId = deckId
         try {
           // The session id lets the host include decks that exist on disk but
           // were forgotten by a restart (they are not in its in-memory map).
           const query = sessionId ? `decks?sessionId=${encodeURIComponent(sessionId)}` : 'decks'
           const data = await request(query, {})
+          if (requestId !== decksRequestRef.current || deckIdRef.current !== requestDeckId) return []
           const all = Array.isArray(data.decks) ? data.decks : []
           const mine = all.filter((item) => !item.sessionId || item.sessionId === sessionId)
           const list = mine.length > 0 ? mine : all
           setDecks(list)
+          // A successful retry must clear the previous list error as well;
+          // otherwise an old `forbidden` stays on screen after the host has
+          // been reloaded and the route is healthy again.
+          setError('')
           // A tab opened for a *new* call must not fall back to the newest deck
           // on disk: that is the previous build, and showing it is exactly the
           // "it opened the old pptx" complaint. Wait for the new deck instead.
           if (deckId === '' && list.length > 0 && !awaitingDeckRef.current) setDeckId(list[0].id)
           return list
         } catch (err) {
-          setError(err instanceof Error ? err.message : String(err))
+          if (requestId === decksRequestRef.current && deckIdRef.current === requestDeckId) {
+            setError(err instanceof Error ? err.message : String(err))
+          }
           return []
         }
       }, [deckId, sessionId])
@@ -2672,6 +2739,18 @@ window.__ModuleLoader__.load({
           setLoading(false)
         }
       }, [sessionId, stopDrawing])
+
+      /**
+       * Retry the empty shell without lying about recovery. With a selected
+       * deck id the missing piece is `/state`, not `/decks`; refreshing only
+       * the list would clear the error while leaving the canvas blank.
+       * @returns {Promise<void>} resolved when the retry settled.
+       */
+      const refreshEmpty = useCallback(async () => {
+        setError('')
+        if (deckId) await loadState(deckId)
+        else await loadDecks()
+      }, [deckId, loadDecks, loadState])
 
       /**
        * Delete the deck on screen, then fall back to the next one (or to the
@@ -4239,6 +4318,100 @@ window.__ModuleLoader__.load({
       }, [busy, deckId, downloadDeck, slides.length])
 
       /**
+       * Hand one instruction to the model through the composer, the same way the
+       * element/stage feedback does. Returns false when no composer is mounted,
+       * so the caller can say so instead of pretending it was delivered.
+       * @param {string} text - instruction to submit.
+       * @returns {Promise<boolean>} whether it reached the composer.
+       */
+      const askModel = useCallback(async (text) => {
+        try {
+          const actions = props.inputActions
+          const composer = document.querySelector('[data-composer-input]')
+          if (actions && typeof actions.setDraft === 'function' && typeof actions.submit === 'function' && composer) {
+            actions.setDraft(text)
+            if (typeof actions.persistDraft === 'function') actions.persistDraft()
+            actions.submit()
+            return true
+          }
+        } catch {
+          /* fall through: the caller reports it */
+        }
+        return false
+      }, [props.inputActions])
+
+      /**
+       * Ask for speaker notes on every page. The wording lives in the model; the
+       * canvas only carries the request (and the skill says 60–180 字, 口语化).
+       * @returns {Promise<void>} resolved when the request was handed over.
+       */
+      const askNotes = useCallback(async () => {
+        if (!deckId) return
+        const text = [
+          '[PPTX 画布] 请给这份演示文稿写演讲者备注（讲稿）。',
+          `deck=${deckId}`,
+          '要求：每页 60–180 字、口语化、用「在正式开始之前」「接下来」这类衔接词，不照抄页面标题。',
+          '写好后调用 pptx_studio_notes（notes: [{index, text}]）一次写完整份；已有手写备注的页先问我是否覆盖。',
+        ].join('\n')
+        const delivered = await askModel(text)
+        setNotice(delivered ? t('notes.asked') : t('notes.noChannel'))
+      }, [askModel, deckId, t])
+
+      /**
+       * Run one export from the panel: PPTX copies the deck like 「下载」 does,
+       * PDF/PNG ask the host for a canvas snapshot (cross-platform, no Office).
+       * @param {string} format - 'pptx' | 'pdf' | 'png'.
+       * @returns {Promise<void>} resolved when the attempt finished.
+       */
+      const runExport = useCallback(async (format) => {
+        if (!deckId || busy || slides.length === 0) return
+        if (format === 'pptx') {
+          setExportOpen(false)
+          await downloadDeck()
+          return
+        }
+        const uiWorkspace = hostCtx?.get?.('uiWorkspace') ?? null
+        const pick = uiWorkspace && typeof uiWorkspace.pickDirectory === 'function'
+          ? uiWorkspace.pickDirectory.bind(uiWorkspace)
+          : null
+        let directory = ''
+        if (pick) {
+          try {
+            directory = await pick()
+          } catch {
+            directory = ''
+          }
+          if (typeof directory !== 'string' || directory.trim() === '') {
+            setNotice(t('actions.exportCancelled'))
+            return
+          }
+        }
+        setBusy(format === 'pdf' ? 'export-pdf' : 'export-png')
+        setError('')
+        try {
+          /** @type {Record<string, any>} */
+          const body = {
+            deckId,
+            format,
+            range: exportRange === 'current' ? safeIndex + 1 : 'all',
+            width: exportWidth,
+          }
+          if (directory !== '') body.dir = directory.trim()
+          const data = await request('export', { method: 'POST', body, timeoutMs: 190000 })
+          const value = data?.value ?? null
+          if (value) {
+            setSaved(value)
+            setNotice(fmt(t('export.done'), { path: value.path }))
+          }
+          setExportOpen(false)
+        } catch (err) {
+          setError(fmt(t('export.failed'), { message: err instanceof Error ? err.message : String(err) }))
+        } finally {
+          setBusy('')
+        }
+      }, [busy, deckId, downloadDeck, exportRange, exportWidth, safeIndex, slides.length, t])
+
+      /**
        * One keyboard entry point for the canvas. Save works even inside an
        * input; native text editing keys (undo/copy/paste/select-all) are left
        * to the focused field instead of being hijacked.
@@ -4253,6 +4426,16 @@ window.__ModuleLoader__.load({
         const meta = event.ctrlKey === true || event.metaKey === true
         const key = event.key.toLowerCase()
         const onSlides = activeView === 'slides'
+        if (meta && event.shiftKey && key === 'e') {
+          event.preventDefault()
+          setExportOpen((open) => !open)
+          return
+        }
+        if (meta && event.shiftKey && key === 'n') {
+          event.preventDefault()
+          void askNotes()
+          return
+        }
         if (meta && key === 's') {
           event.preventDefault()
           if (event.shiftKey) void saveDeckAs()
@@ -4355,7 +4538,7 @@ window.__ModuleLoader__.load({
         }).filter(Boolean)
         commitMany(ops)
       }, [
-        activeView, addSlide, commitMany, copySelection, current, cutSelection, deleteSelected,
+        activeView, addSlide, askNotes, commitMany, copySelection, current, cutSelection, deleteSelected,
         duplicateSelected, pasteClipboard, redo, saveDeck, saveDeckAs, selectedIds, slideH, slideW,
         undo, zoom,
       ])
@@ -4441,13 +4624,18 @@ window.__ModuleLoader__.load({
       // first frame, so the deck does not "appear out of nowhere" and shove the
       // layout around when the first event lands.
       if (!deck) {
-        const waiting = pendingCall ? t('task.waitingTitle') : loading ? t('state.loading') : t('empty.shellTitle')
-        const waitingHint = pendingCall
+        const emptyError = Boolean(error)
+        const waiting = emptyError
+          ? t('state.error')
+          : pendingCall ? t('task.waitingTitle') : loading ? t('state.loading') : t('empty.shellTitle')
+        const waitingHint = emptyError
+          ? error
+          : pendingCall
           ? fmt(t('task.waitingHint'), { label: task ? toolLabel(t, task.tool) : t('tool.busy') })
           : loading ? t('status.skeleton') : t('empty.shellBody')
         return h('div', {
           className: 'ps-root',
-          'data-ps-root': pendingCall ? 'pending' : loading ? 'loading' : 'waiting',
+          'data-ps-root': emptyError ? 'error' : pendingCall ? 'pending' : loading ? 'loading' : 'waiting',
           'data-ps-pending': String(pendingCall),
           ref: rootRef,
         },
@@ -4461,7 +4649,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               'data-ps-btn': 'refresh-empty',
               title: t('actions.refresh'),
-              onClick: () => { void loadDecks() },
+              onClick: () => { void refreshEmpty() },
             }, '↻'),
             tab ? h('button', { className: 'ps-btn ghost', type: 'button', 'data-ps-btn': 'close-empty', title: t('actions.close'), onClick: closeTab }, '✕') : null,
           ),
@@ -4504,9 +4692,9 @@ window.__ModuleLoader__.load({
               h('div', { className: 'ps-row' },
                 h('span', { className: 'ps-status', 'data-ps-status': '1' }, waitingHint)),
               h('div', { className: 'ps-row' },
-                h('button', { className: 'ps-btn', type: 'button', 'data-ps-btn': 'empty-refresh', onClick: () => { void loadDecks() } }, t('empty.refresh')),
+                h('button', { className: 'ps-btn', type: 'button', 'data-ps-btn': 'empty-refresh', onClick: () => { void refreshEmpty() } }, t('empty.refresh')),
                 h('span', { style: { flex: 1 } }),
-                error ? h('span', { className: 'ps-err' }, `${t('state.error')}: ${error}`) : null))))
+                error ? h('span', { className: 'ps-err', role: 'alert', 'aria-live': 'polite' }, `${t('state.error')}: ${error}`) : null))))
       }
 
       // ── thumbnail rail ─────────────────────────────────────────────────────
@@ -5170,7 +5358,16 @@ window.__ModuleLoader__.load({
                   }, template.layouts.map((layout, index) => h('option', { key: index, value: String(index) }, layout.name || `Layout ${index + 1}`))))
               : null,
             h('div', { className: 'ps-field' },
-              h('label', null, t('slide.notes')),
+              h('div', { className: 'ps-row' },
+                h('label', null, t('slide.notes')),
+                h('span', { style: { flex: 1 } }),
+                h('button', {
+                  className: 'ps-btn ghost',
+                  type: 'button',
+                  'data-ps-field': 'notes-generate',
+                  title: t('notes.hint'),
+                  onClick: () => { void askNotes() },
+                }, t('notes.generate'))),
               h('textarea', {
                 className: 'ps-notes',
                 'data-ps-field': 'notes',
@@ -5179,6 +5376,63 @@ window.__ModuleLoader__.load({
                 onChange: (event) => setNotesDraft(event.target.value),
                 onBlur: commitNotes,
               })))
+        : null
+
+      // Export panel: PPTX (a copy in a folder you pick) or a PDF/PNG snapshot.
+      // Snapshots say so out loud — the .pptx stays the authoritative artefact.
+      const exportHint = exportFormat === 'pptx'
+        ? t('export.hintPptx')
+        : exportFormat === 'png' ? t('export.hintPng') : t('export.hintPdf')
+      const exportPanel = exportOpen
+        ? h('div', { className: 'ps-export', 'data-ps-export': '1' },
+            h('span', { className: 'ps-label' }, t('export.format')),
+            h('select', {
+              'data-ps-export-format': '1',
+              value: exportFormat,
+              onChange: (event) => setExportFormat(event.target.value),
+            },
+              h('option', { value: 'pptx' }, t('export.format.pptx')),
+              h('option', { value: 'pdf' }, t('export.format.pdf')),
+              h('option', { value: 'png' }, t('export.format.png'))),
+            exportFormat === 'pptx'
+              ? null
+              : h('span', { className: 'ps-label' }, t('export.range')),
+            exportFormat === 'pptx'
+              ? null
+              : h('select', {
+                  'data-ps-export-range': '1',
+                  value: exportRange,
+                  onChange: (event) => setExportRange(event.target.value),
+                },
+                  h('option', { value: 'all' }, t('export.range.all')),
+                  h('option', { value: 'current' }, t('export.range.current'))),
+            exportFormat !== 'png'
+              ? null
+              : h('span', { className: 'ps-label' }, t('export.width')),
+            exportFormat !== 'png'
+              ? null
+              : h('select', {
+                  'data-ps-export-width': '1',
+                  value: String(exportWidth),
+                  onChange: (event) => setExportWidth(Number(event.target.value) || 1920),
+                },
+                  h('option', { value: '1280' }, '1280px'),
+                  h('option', { value: '1920' }, '1920px'),
+                  h('option', { value: '2560' }, '2560px')),
+            h('button', {
+              className: 'ps-btn primary',
+              type: 'button',
+              'data-ps-btn': 'export-run',
+              disabled: busy !== '',
+              onClick: () => { void runExport(exportFormat) },
+            }, busy === 'export-pdf' || busy === 'export-png' ? t('actions.exporting') : t('export.run')),
+            h('button', {
+              className: 'ps-btn ghost',
+              type: 'button',
+              'data-ps-btn': 'export-cancel',
+              onClick: () => setExportOpen(false),
+            }, t('export.cancel')),
+            h('span', { className: 'ps-hint' }, exportHint))
         : null
 
       const themePanel = themeOpen
@@ -5433,7 +5687,25 @@ window.__ModuleLoader__.load({
             disabled: !deckId || busy !== '' || slides.length === 0,
             onClick: () => { void downloadDeck() },
           }, busy === 'download' ? t('actions.downloading') : t('actions.download')),
+          h('button', {
+            className: 'ps-btn',
+            type: 'button',
+            'data-ps-btn': 'export-menu',
+            title: t('export.menuHint'),
+            disabled: !deckId || slides.length === 0,
+            onClick: () => setExportOpen((open) => !open),
+          }, t('export.menu')),
+          h('button', {
+            className: 'ps-btn',
+            type: 'button',
+            'data-ps-btn': 'notes',
+            title: t('notes.hint'),
+            disabled: !deckId || slides.length === 0,
+            onClick: () => { void askNotes() },
+          }, t('notes.generate')),
         ),
+
+        exportPanel,
 
         // Workflow steps: ⓪ template → ① research → ② HTML preview → ③ slides.
         steps,

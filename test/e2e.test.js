@@ -89,7 +89,6 @@ const ctx = {
     },
   },
   webServer: { register: (definition) => { route = definition; return () => {} } },
-  connection: { requestRejection: () => undefined },
   effect: (fn) => { fn(); return () => {} },
 }
 
@@ -166,13 +165,14 @@ const exec = { agent: { session: { id: 'sess-e2e', cwd: workspace } } }
  */
 const tool = (name) => tools.find((t) => t.name === name)
 
-await test('apply registers twelve pptx_studio tools and the web route', async () => {
+await test('apply registers thirteen pptx_studio tools and the web route', async () => {
   await plugin.apply(ctx, {})
-  assert.equal(tools.length, 12)
+  assert.equal(tools.length, 13)
   for (const name of [
     'pptx_studio_open', 'pptx_studio_template', 'pptx_studio_research', 'pptx_studio_preview',
     'pptx_studio_deck', 'pptx_studio_plan', 'pptx_studio_slide', 'pptx_studio_add_element',
     'pptx_studio_patch', 'pptx_studio_inspect', 'pptx_studio_verify', 'pptx_studio_export',
+    'pptx_studio_notes',
   ]) {
     assert.ok(tool(name), `missing ${name}`)
     assert.equal(typeof tool(name).execute, 'function')
@@ -181,6 +181,7 @@ await test('apply registers twelve pptx_studio tools and the web route', async (
   assert.ok(route, 'web route registered')
   assert.equal(route.kind, 'prefix')
   assert.equal(route.path, '/dsh-pptx-studio/api')
+  assert.equal(route.auth, 'required', 'the WebServer must authenticate before the handler runs')
   assert.equal(typeof route.handler, 'function')
   // The plugin's own skill is the constraint: it must arrive with `apply`.
   assert.equal(skills.length, 1, 'apply registers exactly one bundled skill')
@@ -188,6 +189,22 @@ await test('apply registers twelve pptx_studio tools and the web route', async (
   assert.match(skills[0].description, /唯一通道/)
   assert.match(skills[0].description, /不要用 python-pptx/)
   assert.match(skills[0].content, /以本技能为准/)
+})
+
+await test('the current host contract serves canvas routes without the legacy connection API', async () => {
+  assert.equal('connection' in ctx, false, 'the fake host deliberately has no legacy connection service')
+  const decks = await call('GET', '/decks?sessionId=sess-e2e')
+  assert.equal(decks.statusCode, 200, 'an empty deck list must not become a self-inflicted 403')
+  assert.equal(decks.json.ok, true)
+  assert.ok(Array.isArray(decks.json.decks))
+
+  const session = await call('GET', '/session?sessionId=sess-e2e')
+  assert.equal(session.statusCode, 200)
+  assert.equal(session.json.ok, true)
+
+  const health = await call('GET', '/health')
+  assert.equal(health.statusCode, 200)
+  assert.equal(health.json.ok, true)
 })
 
 let deckId = ''
@@ -775,6 +792,124 @@ await test('POST /export and GET /download serve pptx bytes (lazy export include
   const missing = await call('GET', '/download?deck=deck_missing')
   assert.equal(missing.statusCode, 404)
   assert.equal(missing.json.code, 'deck-not-found')
+})
+
+await test('export format=pdf writes an image PDF, one page per slide', async () => {
+  const viaTool = await tool('pptx_studio_export').execute({ deck: deckId, format: 'pdf', width: 960 }, exec)
+  assert.equal(viaTool.ok, true, viaTool.hint || 'pdf export failed')
+  assert.equal(viaTool.format, 'pdf')
+  assert.equal(viaTool.engine, 'snapshot')
+  assert.equal(viaTool.fidelity, 'snapshot', 'PDF is a snapshot, never the authority')
+  assert.equal(viaTool.pages, 3)
+  assert.ok(lossless(viaTool), 'pdf receipt must survive the snapshot rule')
+
+  const result = await call('POST', '/export', { deckId, format: 'pdf', width: 1280 })
+  assert.equal(result.statusCode, 200)
+  const value = result.json.value
+  assert.equal(value.pages, 3)
+  assert.equal(result.json.value.download, undefined, 'a PDF receipt must not advertise the .pptx download link')
+  const body = readFileSync(value.path, 'latin1')
+  assert.equal(body.slice(0, 5), '%PDF-')
+  assert.ok(body.includes('/Count 3'), 'one page object per slide')
+  assert.ok(body.includes('/DCTDecode'), 'every page is a JPEG stream')
+  const sized = JSON.parse(readFileSync(join(deckDir, 'deck.json'), 'utf8'))
+  const box = `/MediaBox [0 0 ${(sized.size.w * 72).toFixed(6)} ${(sized.size.h * 72).toFixed(6)}]`
+  assert.ok(body.includes(box), `page box follows the deck size in points (${box})`)
+
+  const dir = mkdtempSync(join(tmpdir(), 'pptx-studio-pdf-'))
+  try {
+    const first = await call('POST', '/export', { deckId, format: 'pdf', dir })
+    assert.equal(first.statusCode, 200)
+    assert.equal(dirname(first.json.value.path), dir)
+    assert.match(first.json.value.path, /\.pdf$/)
+    const second = await call('POST', '/export', { deckId, format: 'pdf', dir })
+    assert.match(second.json.value.path, / \(1\)\.pdf$/, 'a second save must not eat the first pdf')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('export format=png writes one file per slide and serves it back', async () => {
+  const result = await call('POST', '/export', { deckId, format: 'png', width: 1280 })
+  assert.equal(result.statusCode, 200)
+  const value = result.json.value
+  assert.equal(value.format, 'png')
+  assert.equal(value.pages, 3)
+  assert.equal(value.width, 1280)
+  const media = join(deckDir, 'media', 'png')
+  const files = readdirSync(media).filter((name) => name.endsWith('.png')).sort()
+  assert.deepEqual(files, ['01.png', '02.png', '03.png'])
+  const served = await call('GET', `/asset?deck=${encodeURIComponent(deckId)}&path=${encodeURIComponent('media/png/01.png')}`)
+  assert.equal(served.statusCode, 200)
+  assert.equal(served.headers['content-type'], 'image/png')
+  assert.equal(served.body.subarray(1, 4).toString('latin1'), 'PNG')
+
+  // A range writes only the pages asked for.
+  const single = await call('POST', '/export', { deckId, format: 'png', width: 960, range: '2' })
+  assert.equal(single.statusCode, 200)
+  assert.equal(single.json.value.pages, 1)
+
+  const dir = mkdtempSync(join(tmpdir(), 'pptx-studio-png-'))
+  try {
+    const picked = await call('POST', '/export', { deckId, format: 'png', dir })
+    assert.equal(picked.statusCode, 200)
+    assert.equal(dirname(picked.json.value.path), dir, 'the image folder lands in the picked folder')
+    assert.equal(readdirSync(picked.json.value.path).filter((name) => name.endsWith('.png')).length, 3)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('pptx_studio_notes writes, refuses to clobber hand-written notes, then clears', async () => {
+  const empty = await tool('pptx_studio_notes').execute({ deck: deckId }, exec)
+  assert.equal(empty.ok, false)
+  assert.equal(empty.code, 'notes-empty')
+  const outOfRange = await tool('pptx_studio_notes').execute({ deck: deckId, notes: [{ index: 99, text: 'x' }] }, exec)
+  assert.equal(outOfRange.code, 'notes-invalid')
+  assert.ok(lossless(outOfRange))
+
+  // s1 and s3 got hand-written notes in the export test above.
+  const refused = await tool('pptx_studio_notes').execute({ deck: deckId, notes: [{ index: 1, text: '一段生成讲稿' }] }, exec)
+  assert.equal(refused.ok, false)
+  assert.equal(refused.code, 'notes-exist', 'hand-written notes must be asked about, not overwritten')
+
+  const written = await tool('pptx_studio_notes').execute({
+    deck: deckId,
+    notes: [{ index: 2, text: '第二页先给结论，再补一句数据。' }],
+    tone: '面向管理层、口语化',
+    overwrite: true,
+  }, exec)
+  assert.equal(written.ok, true, written.hint)
+  assert.equal(written.written, 1)
+  assert.ok(lossless(written))
+
+  const forced = await tool('pptx_studio_notes').execute({
+    deck: deckId,
+    notes: [{ index: 1, text: '覆盖后的第一页讲稿。' }],
+    overwrite: true,
+  }, exec)
+  assert.equal(forced.ok, true)
+  const model = JSON.parse(readFileSync(join(deckDir, 'deck.json'), 'utf8'))
+  assert.equal(model.slides[0].notes, '覆盖后的第一页讲稿。')
+  assert.equal(model.slides[0].notesMeta.generated, true)
+  assert.equal(model.slides[1].notes, '第二页先给结论，再补一句数据。')
+
+  const cleared = await tool('pptx_studio_notes').execute({ deck: deckId, pages: 'clear' }, exec)
+  assert.equal(cleared.ok, true)
+  assert.ok(cleared.cleared >= 2)
+  const after = JSON.parse(readFileSync(join(deckDir, 'deck.json'), 'utf8'))
+  assert.equal(after.slides[0].notes, '')
+})
+
+await test('GET /engines reports the raster path this host can use', async () => {
+  const res = await call('GET', '/engines')
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.json.ok, true)
+  assert.equal(res.json.python.ok, true, 'PDF/PNG need python + Pillow')
+  assert.equal(typeof res.json.fonts.cjk, 'boolean')
+  const health = await call('GET', '/health')
+  assert.equal(health.json.render.pdf, true)
+  assert.equal(health.json.render.snapshot, true)
 })
 
 await test('export accepts a folder the user picked and never overwrites a file', async () => {

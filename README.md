@@ -35,6 +35,7 @@ Agent：pptx_studio_template ─► 画布「⓪ 模板」面板（每页角色/
   - [尺寸口径（与 PowerPoint 对齐）](#尺寸口径与-powerpoint-对齐)
   - [主题](#主题)
 - [幻灯片能力与导出实现](#幻灯片能力与导出实现)
+- [导出形态与保真口径（0.4 起）](#导出形态与保真口径04-起)
 - [工具面](#工具面)
 - [数据与落盘](#数据与落盘)
 - [画布 ↔ 宿主路由](#画布--宿主路由)
@@ -63,7 +64,7 @@ Agent：pptx_studio_template ─► 画布「⓪ 模板」面板（每页角色/
 
 | 文件 | 作用 |
 |---|---|
-| `index.js` | Host 半侧：12 个模型工具 + SSE + 调研/HTML 预览/模板分解/反馈/导出/资源路由 + 消息注入 |
+| `index.js` | Host 半侧：13 个模型工具 + SSE + 调研/HTML 预览/模板分解/反馈/导出/资源路由 + 消息注入 |
 | `client.js` | 客户端半侧：右侧栏画布（阶段条 / 模板面板 / 调研面板 / HTML 预览 / 缩略图 / 画布 / 属性 / 动效 / 主题 / 意见）+ 工具卡片 |
 | `lib/model.js` | deck 模型 v2：调研/预览流水线、转场、入场动画、备注、背景、阴影、主题、原生图表 |
 | `lib/store.js` | deck 存储：内存 + 400ms 防抖落盘 + 事件广播 |
@@ -326,6 +327,38 @@ pptx_studio_export：导出到 reports/2026-review.pptx
 隐藏页数、图表数；工具收据里显示成「切换 3 页/动画 3 处/备注 3 页/图表 1 个」。
 需要兼容性回退时可直接给 `pptx_build.py` 传 `--no-effects`（不带转场/timing）。
 
+## 导出形态与保真口径（0.4 起）
+
+同一份画布可以交成三种东西，**只有一种算权威件**：
+
+| 形态 | 是什么 | 靠什么渲染 | 能改吗 | 适合 |
+|---|---|---|---|---|
+| `.pptx` | 权威件：OOXML，转场/动画/备注/图表原生 | python-pptx（全平台） | 能，回画布或在 PowerPoint 里改 | 要交源文件、要人接着改、要过审 |
+| `.pdf` | 快照：每页一张图包进 PDF | `assets/snapshot.py`（Pillow）→ `pdf_from_images.py`（纯标准库） | 不能，文字不可选中 | 发出去给人看、打印、归档 |
+| `.png` | 快照：一页一张图，`01.png` 起 | 同上 | 不能 | 贴文档、贴聊天、做预览 |
+
+三条纪律：
+
+1. **PPTX 是唯一事实来源**。PDF/PNG 的收据里写 `fidelity:'snapshot'`，不参与模板一致性拦截（只降级成警告）。
+2. **默认路径零引擎**：快照从 `deck.json` 直出，不欠 PowerPoint、不欠 LibreOffice、不欠浏览器，三平台同一份代码。
+3. **模板底图的兜底与快照的兜底是两件事**：前者要忠实渲别人的 pptx（见「已知边界」里的引擎链），后者只是把已知模型画成图，不需要任何引擎。
+
+几何口径与画布完全一致（1in = 96px、`pt×96/72`），所以快照和屏幕上看到的版式对得上；
+但字体按本机解析（Win `msyh`、mac `PingFang`、Linux `Noto Sans CJK`），
+**和 PowerPoint 不是逐像素一致**——要那个精度只能在 PowerPoint 里核。可用 `PPTX_STUDIO_FONT` 指定字体文件。
+
+### 平台矩阵（导出侧）
+
+| 能力 | Windows | macOS | Linux | 依赖 |
+|---|---|---|---|---|
+| 导出 `.pptx` | 可用 | 可用 | 可用 | python + python-pptx |
+| 导出 PDF / PNG 快照 | 可用 | 可用 | 可用 | Pillow + 一个中文字体（系统自带即可） |
+| PDF 文字可选中（矢量） | 0.5 计划（LibreOffice） | 0.5 计划 | 0.5 计划 | 需装 LibreOffice |
+| 模板底图保真渲染 | PowerPoint COM（exact） | LibreOffice（near，0.5 计划） | LibreOffice（near，0.5 计划） | 装 Office 或 LibreOffice |
+
+`GET /dsh-pptx-studio/api/engines` 返回这台机器的真实能力（`platform`/`engines`/`fonts`/`python`），
+`/api/health` 里也有 `render` 摘要，画布据此决定置灰哪些选项。
+
 ## 工具面
 
 | 工具 | 说明 |
@@ -341,7 +374,8 @@ pptx_studio_export：导出到 reports/2026-review.pptx
 | `pptx_studio_patch` | 改/删一个元素（修正闭环的主力） |
 | `pptx_studio_inspect` | 读回模型（页 id、元素 id/box/文本、阶段、转场/备注） |
 | `pptx_studio_verify` | 一致性校验：模板底图/字段位置/字号 + 幻灯片文字 vs HTML 模版；不一致时 export 拒绝导出 |
-| `pptx_studio_export` | 导出真实 `.pptx`，返回路径/页数/字节/特效统计 |
+| `pptx_studio_export` | 导出文件：`format:'pptx'`（默认，可编辑权威件）或 `'pdf'`/`'png'`（画布快照）；返回路径/页数/字节/引擎 |
+| `pptx_studio_notes` | 写演讲者备注（讲稿）：`notes:[{index,text}]` 逐页写，`pages:'clear'` 清空；手写备注需 `overwrite:true` |
 
 模型可见的收据都很短（`deck=…；阶段=…；3 页；…`），deck 本体走画布与 SSE，不烧 token。
 写页/加元素时模型层是**宽容**的（磁盘旧 deck、画布补丁都要能读），所以会在收据里回一行
@@ -359,6 +393,9 @@ pptx_studio_export：导出到 reports/2026-review.pptx
 <cwd>/.pptx-studio/<deckId>/template/plates/        # 去字干净底图（导出时铺满整页）
 <cwd>/.pptx-studio/<deckId>/template/thumbs/        # HTML 模版内联用的缩略底图
 <cwd>/.pptx-studio/<deckId>/template/reference/     # 原样整页渲染（对照用）
+<cwd>/.pptx-studio/<deckId>/media/png/               # PNG 快照（01.png…）
+<cwd>/.pptx-studio/<deckId>/media/deck.pdf           # PDF 快照（默认位置）
+<cwd>/.pptx-studio/<deckId>/media/pdf-pages/         # 拼 PDF 用的中间 JPEG（可删）
 ```
 
 SSE 事件：`deck`（全量）`pipeline`（阶段变化）`slide`（新增/替换）`element`（新增/替换/删除）
@@ -416,29 +453,32 @@ dsh plugin --profile <p> add link:<本仓库绝对路径>
 ## 测试
 
 ```bash
-npm test     # model / template / store / python / skills / e2e / client 七组
+npm test     # model / template / store / python / media / skills / e2e / client 八组
 ```
 
-- `test/model.test.js`（26 项）：模型 v2 的主题/转场/动画/阴影/图表/流水线归一化与阶段推导。
+- `test/model.test.js`（28 项）：模型 v2 的主题/转场/动画/阴影/图表/流水线归一化与阶段推导。
 - `test/template.test.js`（27 项）：模板 spec 归一化、`checkMapping` 需求映射校验、`renderTemplateHtml`、
   `buildSlideFromTemplate`、`previewConsistency`；不依赖 Python / PowerPoint。
 - `test/store.test.js`（7 项）：deck 目录存取、防抖落盘、路径越界。
+- `test/media.test.js`（5 项）：真跑 `snapshot.py` 与 `pdf_from_images.py`——每页一图、16:9 换算出 1920×1080、
+  `--range`/`--format` 生效、PDF 的 `/Count`/`/MediaBox`/`/DCTDecode`/xref 偏移可核对、字体解析如实上报。
 - `test/python.test.js`（7 项）：真跑 python-pptx；回读 zip 校验 OOXML 子元素顺序、`p:transition`、
   `p:timing`、`a:outerShdw`、notes、隐藏页、chart 部件；`--no-effects` 回退。
 - `test/skills.test.js`（14 项）：frontmatter 解析、`readSkill` / `loadBundledSkills`、
   `skillRegistration`（含必填 `source`）与 `registerBundledSkills` 注入/撤回。
-- `test/e2e.test.js`（31 项）：假 `ctx` 真跑 `apply()` → 12 个工具 + 全部 HTTP 路由；重点覆盖
+- `test/e2e.test.js`（36 项）：假 `ctx` 真跑 `apply()` → 13 个工具 + 全部 HTTP 路由；重点覆盖
   「未调研/未预览被拦住 → research → preview → plan/slide → export features」、画布编辑、
   `slide.patch`/`deck.theme`/`deck.size`、预览 CSP、上传去重、资产越界、导出字节、
   「导出到用户选的绝对目录且同名不覆盖 / 非法目录 400」；模板模式覆盖
   「未分解被拦 → 分解 → 需求映射拒收/通过 → 同一映射生成 HTML → 按模板建页 → verify/export 拒绝漂移」；
   另有「每页写入前先发 begin 状态、planning 先于骨架页、写页真的停顿 ≥180ms」的可见性回归。
-- `test/client.test.js`（41 项）：按 Web 载体的方式加载 `client.js`，渲染画布，验证编辑区/功能区
+- `test/client.test.js`（48 项）：按 Web 载体的方式加载 `client.js`，渲染画布，验证编辑区/功能区
   分界、阶段条与模板/调研/HTML 面板、iframe 沙箱与等比缩放、转场设置与预览、主题/尺寸、图表插入、
   元素动画/阴影、保存/剪贴/撤销/新增页/多选快捷键、输入框原生按键、主题令牌与 1in=96px；
   以及「下载按钮常显、点它走宿主目录框带 `dir` 导出、取消不导出、无目录服务时退化到 blob 下载」、
   「无 deck 时编辑区已在」「SSE 新页先是幽灵再逐个落定 + HUD」「工具卡片 start 阶段就开画布」
-  「tab 参数换 deck」「等待时轮询 deck」；缩略图按页尺寸/底色出图、整页缩放而不是 1.6px 小字硬画。
+   「tab 参数换 deck」「等待时轮询 deck」「空态失败与刷新恢复」「旧 decks 响应不得覆盖新状态」；
+   缩略图按页尺寸/底色出图、整页缩放而不是 1.6px 小字硬画。
 - 真 DOM 冒烟（真 React 18 + jsdom，65 项）：点选、拖动提交 box、拖角缩放、双击改字、缩略图切页、
   方向键微调、框选、插图上传、反馈 sendDraft+submit、导出/下载/关闭；外加无 deck 骨架 shell、
   工具卡片 start 阶段自动打开、SSE 新页幽灵→逐个落定→HUD 收起、生成中编辑区不消失。
@@ -470,5 +510,10 @@ npm test     # model / template / store / python / skills / e2e / client 七组
   `perChar` 字段，重填按整行居中，不会散成单字、也不会沿用原来的单字间距。
 - **继承色的文字按底图取色**：模板里没写显式颜色的文字，会按底图在字段框内的亮度自动选深/浅色
   （`apply_contrast_colors`），避免「深色字压在深色牌匾上」看不见；想要别的颜色就显式传 `style.color`。
+- **模板模式不能改装饰**：给了 `.pptx` 模板后，每页是「整页底图 + 文字字段重填」，
+  页内装饰/已有元素不能选中或逐个改；要改模板回 PowerPoint 改完重跑 `pptx_studio_template`，
+  该页要加东西用 `extra` 图元盖上去。（元素级编辑旧 pptx 是 0.6 的事）
+- **PDF/PNG 是快照不是权威件**：文字不可选中、字体按本机、与 PowerPoint 非逐像素一致；
+  讲稿也不进 PDF/PNG（只在 `.pptx` 的备注页里）。
 - **模板可以在工作区外**：`pptx_studio_open(template=...)` 接受绝对路径（如 `~/Downloads/xxx.pptx`），
   宿主会按内容哈希把它复制到 `.pptx-studio/_templates/` 再使用，后续步骤不会再去读工作区外的文件。
